@@ -34,6 +34,9 @@ import android.app.ActivityManager
 import java.util.UUID
 import net.siteed.audiostream.LogUtils
 
+import android.app.Activity
+import android.app.Application
+
 class AudioRecorderManager(
     private val context: Context,
     private val filesDir: File,
@@ -65,18 +68,44 @@ class AudioRecorderManager(
                 instance ?: AudioRecorderManager(
                     context, filesDir, permissionUtils, audioDataEncoder, eventSender,
                     enablePhoneStateHandling, enableBackgroundAudio
-                ).also { instance = it }
+                ).also { 
+                    instance = it 
+                    val app = context.applicationContext as android.app.Application
+                    app.registerActivityLifecycleCallbacks(it.lifecycleCallbacks)
+                }
             }
         }
 
         fun destroy() {
             instance?.cleanup()
             instance = null
+            val app = instance?.context?.applicationContext as? android.app.Application
+            app?.unregisterActivityLifecycleCallbacks(instance?.lifecycleCallbacks)
         }
     }
     
     // Maximum size for analysis buffer to prevent OOM on low-RAM devices with extreme configs
     private val MAX_ANALYSIS_BUFFER_SIZE = 20 * 1024 * 1024 // 20MB
+
+    private var isAppInTheBackground = false
+    private val lifecycleCallbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: android.app.Activity) {
+            LogUtils.d(CLASS_NAME, "▶️ Activity resumed: ${activity.localClassName}")
+            isAppInTheBackground = false
+        }
+
+        override fun onActivityPaused(activity: android.app.Activity) {
+            LogUtils.d(CLASS_NAME, "⏸️ Activity paused: ${activity.localClassName}")
+            isAppInTheBackground = true
+        }
+
+        // Unused, but must be present
+        override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {}
+        override fun onActivityStarted(a: android.app.Activity) {}
+        override fun onActivityStopped(a: android.app.Activity) {}
+        override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
+        override fun onActivityDestroyed(a: android.app.Activity) {}
+    }
     
     private var audioRecord: AudioRecord? = null
     private var bufferSizeInBytes = 0
@@ -1529,10 +1558,14 @@ class AudioRecorderManager(
                                         
                                         mainHandler.post {
                                             try {
-                                                eventSender.sendExpoEvent(
-                                                    Constants.AUDIO_ANALYSIS_EVENT_NAME,
-                                                    analysisData.toBundle()
-                                                )
+                                                if(!isAppInTheBackground) {
+                                                    eventSender.sendExpoEvent(
+                                                        Constants.AUDIO_ANALYSIS_EVENT_NAME,
+                                                        analysisData.toBundle()
+                                                    )
+                                                } else {
+                                                    LogUtils.d(CLASS_NAME, "Skipping sending audio_analysis_event to device...")
+                                                }
                                             } catch (e: Exception) {
                                                 LogUtils.e(CLASS_NAME, "Failed to send audio analysis event", e)
                                             }
@@ -1633,19 +1666,23 @@ class AudioRecorderManager(
         
         mainHandler.post {
             try {
-                eventSender.sendExpoEvent(
-                    Constants.AUDIO_EVENT_NAME, bundleOf(
-                        "fileUri" to audioFile?.toURI().toString(),
-                        "lastEmittedSize" to from,
-                        "encoded" to encodedBuffer,
-                        "deltaSize" to length,
-                        "position" to positionInMs,
-                        "mimeType" to mimeType,
-                        "totalSize" to fileSize,
-                        "streamUuid" to streamUuid,
-                        "compression" to compressionBundle
+                if(!isAppInTheBackground) {
+                    eventSender.sendExpoEvent(
+                        Constants.AUDIO_EVENT_NAME, bundleOf(
+                            "fileUri" to audioFile?.toURI().toString(),
+                            "lastEmittedSize" to from,
+                            "encoded" to encodedBuffer,
+                            "deltaSize" to length,
+                            "position" to positionInMs,
+                            "mimeType" to mimeType,
+                            "totalSize" to fileSize,
+                            "streamUuid" to streamUuid,
+                            "compression" to compressionBundle
+                        )
                     )
-                )
+                } else {
+                    LogUtils.d(CLASS_NAME, "Skipping sending audio_event to device...")
+                }
             } catch (e: Exception) {
                 LogUtils.e(CLASS_NAME, "Failed to send event", e)
             }
